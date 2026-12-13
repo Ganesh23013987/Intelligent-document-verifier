@@ -1,0 +1,10 @@
+streamlit
+easyocr
+opencv-python-headless
+numpy==1.26.4
+scikit-image==0.24.0
+pyarrow==19.0.1
+pandas
+Pillow
+rapidfuzz
+spacy==3.8.7
