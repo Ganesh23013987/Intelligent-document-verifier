@@ -1,31 +1,28 @@
 
 # ============================================================
 # INTELLIGENT DOCUMENT VERIFICATION SYSTEM
-# Single File Application
-# EasyOCR + OpenCV + spaCy + RapidFuzz + Streamlit
+# Single File - Streamlit Deployment
 # ============================================================
 
-# -------------------- 1. IMPORTS ----------------------------
-
-import os
-import re
-import io
+# 1. WARNING FILTERS
 import warnings
+
+warnings.filterwarnings(
+    "ignore",
+    message=".*pin_memory.*",
+    category=UserWarning
+)
+
+warnings.filterwarnings(
+    "ignore",
+    message=".*torch.quantize_per_tensor.*",
+    category=UserWarning
+)
+
+# 2. IMPORTS
+import re
 import hashlib
 from datetime import datetime
-
-# Suppress CPU-related PyTorch warnings
-warnings.filterwarnings(
-    "ignore",
-    message=r".*pin_memory.*",
-    category=UserWarning
-)
-
-warnings.filterwarnings(
-    "ignore",
-    message=r".*torch\.quantize_per_tensor.*",
-    category=UserWarning
-)
 
 import streamlit as st
 import easyocr
@@ -37,105 +34,166 @@ from PIL import Image
 from rapidfuzz import fuzz
 
 
-# -------------------- 2. PAGE CONFIGURATION -----------------
-
+# 3. PAGE CONFIG
 st.set_page_config(
     page_title="Intelligent Document Verification",
     page_icon="📄",
-    layout="wide"
+    layout="wide",
+    initial_sidebar_state="collapsed"
 )
 
 
-# -------------------- 3. CUSTOM CSS -------------------------
-
+# 4. CUSTOM CSS
 st.markdown("""
 <style>
 
+/* Main background */
 .stApp {
     background-color: #0e1117;
-    color: #e5e7eb;
-}
-
-.block-container {
-    padding-top: 1.5rem;
-    padding-bottom: 2rem;
-    max-width: 1400px;
-}
-
-.card {
-    background: #161b22;
-    padding: 1.5rem;
-    border-radius: 14px;
-    border: 1px solid #252d3a;
-    margin-bottom: 1.5rem;
-}
-
-.section-title {
-    font-size: 20px;
-    font-weight: 600;
     color: #f1f5f9;
-    margin-bottom: 15px;
 }
 
-.badge-success {
-    background: #064e3b;
-    color: #a7f3d0;
-    padding: 7px 14px;
-    border-radius: 20px;
+/* Page spacing */
+.block-container {
+    max-width: 1400px;
+    padding-top: 2rem;
+    padding-bottom: 2rem;
 }
 
-.badge-warning {
-    background: #78350f;
-    color: #fde68a;
-    padding: 7px 14px;
-    border-radius: 20px;
+/* Text visibility */
+h1, h2, h3, h4, p, label,
+.stMarkdown, [data-testid="stCaptionContainer"] {
+    color: #f1f5f9 !important;
 }
 
+/* Input fields */
 div[data-testid="stTextInput"] input {
-    background-color: #252a34;
-    color: white;
-    border-radius: 7px;
+    background-color: #252a34 !important;
+    color: #ffffff !important;
+    border: 1px solid #475569 !important;
+    border-radius: 8px !important;
 }
 
+/* Placeholder */
+div[data-testid="stTextInput"] input::placeholder {
+    color: #aab4c3 !important;
+    opacity: 1;
+}
+
+/* File uploader */
+div[data-testid="stFileUploader"] {
+    background-color: #161b22;
+    border: 1px solid #303b4b;
+    border-radius: 10px;
+    padding: 12px;
+}
+
+div[data-testid="stFileUploader"] label {
+    color: #f1f5f9 !important;
+}
+
+/* Buttons */
 div[data-testid="stButton"] button {
-    background: #202938;
-    color: white;
-    border: 1px solid #39465a;
-    border-radius: 7px;
+    background-color: #2563eb;
+    color: white !important;
+    border: none;
+    border-radius: 8px;
     font-weight: 600;
+    min-height: 42px;
 }
 
 div[data-testid="stButton"] button:hover {
-    background: #334155;
-    color: white;
+    background-color: #1d4ed8;
+}
+
+/* Cards */
+div[data-testid="stVerticalBlockBorderWrapper"] {
+    background-color: #161b22;
+    border: 1px solid #303b4b;
+    border-radius: 14px;
+}
+
+/* Progress */
+div[data-testid="stProgress"] > div {
+    background-color: #303b4b;
+}
+
+/* Alerts */
+div[data-testid="stAlert"] {
+    border-radius: 10px;
+}
+
+/* Hide unnecessary decoration */
+footer {
+    visibility: hidden;
 }
 
 </style>
 """, unsafe_allow_html=True)
 
 
-# -------------------- 4. HEADER -----------------------------
-
+# 5. HEADER
 st.markdown(
-    "## 📄 Intelligent Document Verification System"
+    "# 📄 Intelligent Document Verification System"
 )
 
-st.markdown("---")
+st.caption(
+    "Automated certificate extraction and verification"
+)
+
+st.divider()
 
 
 # ============================================================
-# MODULE 1: IMAGE PREPROCESSING
-# Previously: preprocess.py
+# MODULE 1: EASY OCR
 # ============================================================
 
-def preprocess_for_ocr(image):
+@st.cache_resource(show_spinner=False)
+def load_ocr():
+
+    return easyocr.Reader(
+        ["en"],
+        gpu=False,
+        verbose=False
+    )
+
+
+# ============================================================
+# MODULE 2: SPACY
+# ============================================================
+
+@st.cache_resource(show_spinner=False)
+def load_nlp():
+
+    try:
+        return spacy.load("en_core_web_sm")
+    except OSError:
+        return None
+
+
+# ============================================================
+# MODULE 3: IMAGE PREPROCESSING
+# ============================================================
+
+def preprocess_image(image_bytes):
+
+    image_array = np.frombuffer(
+        image_bytes,
+        dtype=np.uint8
+    )
+
+    image = cv2.imdecode(
+        image_array,
+        cv2.IMREAD_COLOR
+    )
 
     if image is None:
-        raise ValueError("Unable to read uploaded image.")
+        raise ValueError("Unable to read uploaded certificate.")
 
+    # Resize large images
     height, width = image.shape[:2]
 
-    max_dimension = 1800
+    max_dimension = 1600
 
     if max(height, width) > max_dimension:
 
@@ -149,13 +207,12 @@ def preprocess_for_ocr(image):
             interpolation=cv2.INTER_AREA
         )
 
-    # Convert to grayscale
+    # Grayscale and contrast enhancement
     gray = cv2.cvtColor(
         image,
         cv2.COLOR_BGR2GRAY
     )
 
-    # Improve contrast
     clahe = cv2.createCLAHE(
         clipLimit=2.0,
         tileGridSize=(8, 8)
@@ -163,40 +220,23 @@ def preprocess_for_ocr(image):
 
     enhanced = clahe.apply(gray)
 
-    # Denoising
-    denoised = cv2.GaussianBlur(
+    # Light denoising
+    processed = cv2.GaussianBlur(
         enhanced,
         (3, 3),
         0
     )
 
-    # Convert to RGB for EasyOCR
-    processed = cv2.cvtColor(
-        denoised,
-        cv2.COLOR_GRAY2RGB
-    )
-
-    return processed
+    return image, processed
 
 
 # ============================================================
-# MODULE 2: OCR ENGINE
-# Previously: ocr_engine.py
+# MODULE 4: OCR EXTRACTION
 # ============================================================
-
-@st.cache_resource(show_spinner=False)
-def get_ocr_reader():
-
-    return easyocr.Reader(
-        ["en"],
-        gpu=False,
-        verbose=False
-    )
-
 
 def extract_text(image):
 
-    reader = get_ocr_reader()
+    reader = load_ocr()
 
     results = reader.readtext(
         image,
@@ -205,29 +245,19 @@ def extract_text(image):
     )
 
     return "\n".join(
-        str(line) for line in results
+        str(item) for item in results
     )
 
 
 # ============================================================
-# MODULE 3: TEXT STRUCTURING
-# Previously: structure.py
+# MODULE 5: TEXT STRUCTURING
 # ============================================================
 
 def structure_text(text):
 
-    if isinstance(text, (list, tuple)):
-
-        text = "\n".join(
-            str(item) for item in text
-        )
-
-    if not isinstance(text, str):
-        text = str(text)
-
     lines = []
 
-    for line in text.splitlines():
+    for line in str(text).splitlines():
 
         line = re.sub(
             r"\s+",
@@ -242,46 +272,8 @@ def structure_text(text):
 
 
 # ============================================================
-# MODULE 4: TEXT NORMALIZATION
-# Previously: utils.py
+# MODULE 6: ENTITY EXTRACTION
 # ============================================================
-
-def normalize(text):
-
-    if not text:
-        return ""
-
-    text = str(text).upper()
-
-    text = re.sub(
-        r"[^A-Z0-9 ]",
-        " ",
-        text
-    )
-
-    text = re.sub(
-        r"\s+",
-        " ",
-        text
-    )
-
-    return text.strip()
-
-
-# ============================================================
-# MODULE 5: NLP ENTITY EXTRACTION
-# Previously: nlp_engine.py
-# ============================================================
-
-@st.cache_resource(show_spinner=False)
-def load_spacy_model():
-
-    try:
-        return spacy.load("en_core_web_sm")
-
-    except OSError:
-        return None
-
 
 def extract_entities(text):
 
@@ -289,12 +281,9 @@ def extract_entities(text):
         "PERSON": []
     }
 
-    if not text:
-        return entities
+    nlp = load_nlp()
 
-    nlp = load_spacy_model()
-
-    if nlp is None:
+    if nlp is None or not text:
         return entities
 
     doc = nlp(text)
@@ -312,34 +301,39 @@ def extract_entities(text):
 
 
 # ============================================================
-# MODULE 6: DOCUMENT VERIFICATION
-# Previously: verify.py
+# MODULE 7: NORMALIZATION
 # ============================================================
 
-def confidence_name(name, text):
+def normalize(text):
 
-    return fuzz.partial_ratio(
-        normalize(name),
-        normalize(text)
+    text = str(text).upper()
+
+    text = re.sub(
+        r"[^A-Z0-9 ]",
+        " ",
+        text
     )
 
+    return re.sub(
+        r"\s+",
+        " ",
+        text
+    ).strip()
 
-def normalize_date(date):
 
-    if not date:
-        return ""
+def normalize_date(value):
 
-    date = str(date).strip()
+    value = str(value).strip()
 
-    date = re.sub(
+    value = re.sub(
         r"\s*([/.-])\s*",
         r"\1",
-        date
+        value
     )
 
-    date = date.replace(".", "/").replace("-", "/")
+    value = value.replace("-", "/").replace(".", "/")
 
-    parts = date.split("/")
+    parts = value.split("/")
 
     if len(parts) != 3:
         return ""
@@ -349,20 +343,20 @@ def normalize_date(date):
     if not (
         day.isdigit()
         and month.isdigit()
-        and year.isdigit()
         and len(year) == 4
+        and year.isdigit()
     ):
         return ""
 
     try:
 
-        parsed = datetime(
+        date = datetime(
             int(year),
             int(month),
             int(day)
         )
 
-        return parsed.strftime("%d/%m/%Y")
+        return date.strftime("%d/%m/%Y")
 
     except ValueError:
 
@@ -376,172 +370,159 @@ def extract_dates(text):
         r"\d{1,2}\s*[/.-]\s*\d{4}\b"
     )
 
-    dates = re.findall(pattern, text)
+    matches = re.findall(pattern, text)
 
     return [
-        normalize_date(date)
-        for date in dates
-        if normalize_date(date)
+        normalize_date(item)
+        for item in matches
+        if normalize_date(item)
     ]
 
 
-def normalize_certificate(number):
+def normalize_certificate(value):
 
-    number = re.sub(
+    value = re.sub(
         r"[\s-]",
         "",
-        str(number)
+        str(value)
     )
 
-    if re.fullmatch(r"\d{8}", number):
-        return number
+    if re.fullmatch(r"\d{8}", value):
+        return value
 
     return ""
 
 
-def extract_certificate_numbers(text):
+def extract_certificates(text):
 
     pattern = r"(?<!\d)\d(?:[\s-]*\d){7}(?!\d)"
 
-    numbers = re.findall(pattern, text)
+    matches = re.findall(pattern, text)
 
     return [
-        normalize_certificate(number)
-        for number in numbers
-        if normalize_certificate(number)
+        normalize_certificate(item)
+        for item in matches
+        if normalize_certificate(item)
     ]
 
 
-def verify(form_data, extracted_entities, full_text=""):
+# ============================================================
+# MODULE 8: VERIFICATION
+# ============================================================
+
+def verify(name, dob, cert, text, entities):
 
     issues = []
-    confidence = {}
+    scores = {}
 
-    # NAME VERIFICATION
-    name = form_data.get("name", "").strip()
+    # Name
+    candidates = entities.get("PERSON", [])
 
-    names = extracted_entities.get("PERSON", [])
+    if not isinstance(candidates, list):
+        candidates = [str(candidates)]
 
-    if not isinstance(names, list):
-        names = [str(names)]
+    candidates = candidates + [text]
 
-    candidates = names + [full_text]
-
-    name_scores = [
-        confidence_name(name, candidate)
-        for candidate in candidates
-        if candidate and candidate.strip()
-    ]
-
-    name_conf = max(name_scores, default=0)
-
-    confidence["Name"] = name_conf
-
-    if name_conf < 80:
-        issues.append(
-            "Candidate name mismatch or low confidence."
-        )
-
-    # DATE OF BIRTH VERIFICATION
-    dob = normalize_date(
-        form_data.get("dob", "")
+    name_score = max(
+        [
+            fuzz.partial_ratio(
+                normalize(name),
+                normalize(candidate)
+            )
+            for candidate in candidates
+            if candidate
+        ],
+        default=0
     )
 
-    extracted_dobs = extract_dates(full_text)
+    scores["Name"] = name_score
 
-    dob_conf = (
-        100 if dob and dob in extracted_dobs else 0
+    if name_score < 80:
+        issues.append("Candidate name mismatch or not found.")
+
+    # DOB
+    expected_dob = normalize_date(dob)
+
+    actual_dates = extract_dates(text)
+
+    dob_score = (
+        100
+        if expected_dob and expected_dob in actual_dates
+        else 0
     )
 
-    confidence["Date of Birth"] = dob_conf
+    scores["Date of Birth"] = dob_score
 
-    if dob_conf == 0:
-        issues.append(
-            "Date of birth mismatch or not found."
-        )
+    if dob_score == 0:
+        issues.append("Date of birth mismatch or not found.")
 
-    # CERTIFICATE NUMBER VERIFICATION
-    cert = normalize_certificate(
-        form_data.get("certificate_no", "")
+    # Certificate number
+    expected_cert = normalize_certificate(cert)
+
+    actual_certs = extract_certificates(text)
+
+    cert_score = (
+        100
+        if expected_cert and expected_cert in actual_certs
+        else 0
     )
 
-    extracted_certs = extract_certificate_numbers(
-        full_text
-    )
+    scores["Certificate Number"] = cert_score
 
-    cert_conf = (
-        100 if cert and cert in extracted_certs else 0
-    )
+    if cert_score == 0:
+        issues.append("Certificate number mismatch or not found.")
 
-    confidence["Certificate Number"] = cert_conf
-
-    if cert_conf == 0:
-        issues.append(
-            "Certificate number mismatch or not found."
-        )
-
-    return issues, confidence
+    return issues, scores
 
 
 # ============================================================
-# MODULE 7: COMPLETE DOCUMENT PROCESSING
+# MODULE 9: CACHED DOCUMENT PROCESSING
 # ============================================================
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner=False, max_entries=3)
 def process_document(file_bytes):
 
-    # Decode uploaded image
-    image_array = np.frombuffer(
-        file_bytes,
-        dtype=np.uint8
-    )
+    original, processed = preprocess_image(file_bytes)
 
-    original = cv2.imdecode(
-        image_array,
-        cv2.IMREAD_COLOR
-    )
-
-    if original is None:
-        raise ValueError("Invalid uploaded image.")
-
-    # Preprocessing
-    processed = preprocess_for_ocr(original)
-
-    # OCR extraction
     raw_text = extract_text(processed)
 
-    # Structure text
     formatted_text = structure_text(raw_text)
 
-    # Entity extraction
     entities = extract_entities(formatted_text)
 
-    # Encode processed image for display
-    success, encoded = cv2.imencode(
+    # Convert images to displayable bytes
+    success1, original_encoded = cv2.imencode(
+        ".jpg",
+        original
+    )
+
+    success2, processed_encoded = cv2.imencode(
         ".png",
         processed
     )
 
-    if not success:
-        raise ValueError("Unable to encode processed image.")
+    if not success1 or not success2:
+        raise ValueError("Image conversion failed.")
 
     return (
         formatted_text,
         entities,
-        encoded.tobytes()
+        original_encoded.tobytes(),
+        processed_encoded.tobytes()
     )
 
 
 # ============================================================
-# MODULE 8: SESSION STATE
+# MODULE 10: SESSION STATE
 # ============================================================
 
 defaults = {
+    "file_hash": None,
     "ocr_done": False,
     "raw_text": "",
     "entities": {},
+    "original_image": None,
     "processed_image": None,
-    "file_hash": None,
     "verification_result": None
 }
 
@@ -552,7 +533,7 @@ for key, value in defaults.items():
 
 
 # ============================================================
-# MODULE 9: USER INTERFACE
+# MODULE 11: USER INTERFACE
 # ============================================================
 
 left, right = st.columns(
@@ -561,289 +542,223 @@ left, right = st.columns(
 )
 
 
-# -------------------- LEFT PANEL ----------------------------
+# ---------------- LEFT PANEL -------------------------------
 
 with left:
 
-    st.markdown(
-        '<div class="card">',
-        unsafe_allow_html=True
-    )
+    with st.container(border=True):
 
-    st.markdown(
-        '<div class="section-title">'
-        '📤 Upload & Applicant Details'
-        '</div>',
-        unsafe_allow_html=True
-    )
+        st.markdown("### 📤 Upload & Applicant Details")
 
-    uploaded = st.file_uploader(
-        "Upload Document",
-        type=["png", "jpg", "jpeg"]
-    )
+        uploaded = st.file_uploader(
+            "Upload Document",
+            type=["png", "jpg", "jpeg"],
+            help="Upload a certificate or marksheet."
+        )
 
-    if uploaded:
+        name = st.text_input(
+            "Candidate Name",
+            placeholder="Enter candidate name"
+        )
 
-        st.image(
-            uploaded,
-            caption="Original Uploaded Certificate",
+        dob = st.text_input(
+            "Date of Birth (DD/MM/YYYY)",
+            placeholder="DD/MM/YYYY"
+        )
+
+        cert = st.text_input(
+            "Certificate Number (8 digits)",
+            placeholder="Enter 8-digit number",
+            max_chars=8
+        )
+
+        valid_inputs = (
+            bool(name.strip())
+            and bool(normalize_date(dob))
+            and bool(re.fullmatch(r"\d{8}", cert.strip()))
+        )
+
+        check_clicked = st.button(
+            "🔍 Check",
+            disabled=not valid_inputs or not st.session_state.ocr_done,
             width="stretch"
         )
 
-    name = st.text_input(
-        "Candidate Name",
-        placeholder="Enter candidate name"
-    )
-
-    dob = st.text_input(
-        "Date of Birth (DD/MM/YYYY)",
-        placeholder="DD/MM/YYYY"
-    )
-
-    cert = st.text_input(
-        "Certificate Number (8 digits)",
-        placeholder="Enter certificate number",
-        max_chars=8
-    )
-
-    valid_inputs = (
-        bool(name.strip())
-        and bool(re.fullmatch(
-            r"\d{2}/\d{2}/\d{4}",
-            dob.strip()
-        ))
-        and bool(re.fullmatch(
-            r"\d{8}",
-            cert.strip()
-        ))
-    )
-
-    check_clicked = st.button(
-        "🔍 Check",
-        disabled=not valid_inputs,
-        width="stretch"
-    )
-
-    if not valid_inputs:
-
-        st.info(
-            "Enter valid Name, DOB and 8-digit Certificate Number."
-        )
-
-    st.markdown(
-        '</div>',
-        unsafe_allow_html=True
-    )
-
 
 # ============================================================
-# MODULE 10: AUTOMATIC OCR AFTER UPLOAD
+# MODULE 12: AUTOMATIC OCR
 # ============================================================
 
 if uploaded is not None:
 
     file_bytes = uploaded.getvalue()
 
-    current_hash = hashlib.md5(
+    current_hash = hashlib.sha256(
         file_bytes
     ).hexdigest()
 
-    # Reset for a new document
+    # Reset when a new file is uploaded
     if current_hash != st.session_state.file_hash:
 
         st.session_state.file_hash = current_hash
         st.session_state.ocr_done = False
         st.session_state.raw_text = ""
         st.session_state.entities = {}
+        st.session_state.original_image = None
         st.session_state.processed_image = None
         st.session_state.verification_result = None
 
+    # Run OCR only once per uploaded document
     if not st.session_state.ocr_done:
 
         try:
 
             with st.spinner(
-                "Extracting certificate information using EasyOCR..."
+                "Loading OCR model and extracting certificate information..."
             ):
 
                 (
-                    extracted_text,
+                    text,
                     entities,
+                    original_image,
                     processed_image
                 ) = process_document(file_bytes)
 
-                st.session_state.raw_text = extracted_text
+                st.session_state.raw_text = text
                 st.session_state.entities = entities
+                st.session_state.original_image = original_image
                 st.session_state.processed_image = processed_image
                 st.session_state.ocr_done = True
 
         except Exception as error:
 
             st.error(
-                f"OCR processing error: {error}"
+                f"Document processing failed: {error}"
             )
 
 
 # ============================================================
-# MODULE 11: VERIFICATION RESULTS
+# MODULE 13: RIGHT PANEL
 # ============================================================
 
 with right:
 
     if uploaded is None:
 
-        st.info(
-            "Upload a certificate to start automatic extraction."
-        )
+        with st.container(border=True):
+
+            st.info(
+                "Upload a certificate to start automatic extraction."
+            )
 
     elif st.session_state.ocr_done:
 
-        st.markdown(
-            '<div class="card">',
-            unsafe_allow_html=True
-        )
+        # Verification card
+        with st.container(border=True):
 
-        st.markdown(
-            '<div class="section-title">'
-            '🔍 Verification Result'
-            '</div>',
-            unsafe_allow_html=True
-        )
+            st.markdown("### 🔍 Verification Result")
 
-        if check_clicked:
+            if check_clicked:
 
-            form_data = {
-                "name": name.strip(),
-                "dob": dob.strip(),
-                "certificate_no": cert.strip()
-            }
-
-            issues, confidence = verify(
-                form_data,
-                st.session_state.entities,
-                st.session_state.raw_text
-            )
-
-            st.session_state.verification_result = (
-                issues,
-                confidence
-            )
-
-        result = st.session_state.verification_result
-
-        if result is not None:
-
-            issues, confidence = result
-
-            if issues:
-
-                st.markdown(
-                    '<span class="badge-warning">'
-                    'Human-in-the-loop review required'
-                    '</span>',
-                    unsafe_allow_html=True
+                issues, scores = verify(
+                    name,
+                    dob,
+                    cert,
+                    st.session_state.raw_text,
+                    st.session_state.entities
                 )
 
-                for issue in issues:
-                    st.write(f"• {issue}")
+                st.session_state.verification_result = (
+                    issues,
+                    scores
+                )
+
+            result = st.session_state.verification_result
+
+            if result is None:
+
+                st.success("Certificate extracted successfully!")
+
+                st.info(
+                    "Enter applicant details and click Check to verify."
+                )
 
             else:
 
-                st.markdown(
-                    '<span class="badge-success">'
-                    'Document verified successfully'
-                    '</span>',
-                    unsafe_allow_html=True
-                )
+                issues, scores = result
 
-            st.markdown("### Confidence Scores")
+                if issues:
 
-            for field, score in confidence.items():
+                    st.warning(
+                        "Human-in-the-loop review required"
+                    )
 
-                st.write(
-                    f"**{field}: {score:.1f}%**"
-                )
+                    for issue in issues:
+                        st.write("• " + issue)
 
-                st.progress(
-                    int(max(0, min(score, 100)))
-                )
+                else:
 
-        else:
+                    st.success(
+                        "Document verified successfully!"
+                    )
 
-            st.success("Certificate extracted successfully!")
+                st.markdown("#### Confidence Scores")
 
-            st.info(
-                "Enter applicant details and click Check to verify."
+                for field, score in scores.items():
+
+                    st.write(
+                        f"**{field}: {score:.1f}%**"
+                    )
+
+                    st.progress(
+                        int(max(0, min(score, 100)))
+                    )
+
+        # Original image
+        with st.container(border=True):
+
+            st.markdown("### 📄 Original Certificate")
+
+            st.image(
+                st.session_state.original_image,
+                width="stretch"
             )
 
-        st.markdown(
-            '</div>',
-            unsafe_allow_html=True
-        )
+        # Processed image
+        with st.container(border=True):
 
-        # PROCESSED IMAGE
-        if st.session_state.processed_image:
-
-            st.markdown(
-                '<div class="card">',
-                unsafe_allow_html=True
-            )
-
-            st.markdown(
-                '<div class="section-title">'
-                '🖼 OCR Input (Preprocessed Image)'
-                '</div>',
-                unsafe_allow_html=True
-            )
+            st.markdown("### 🖼 OCR Input (Preprocessed Image)")
 
             st.image(
                 st.session_state.processed_image,
                 width="stretch"
             )
 
-            st.markdown(
-                '</div>',
-                unsafe_allow_html=True
+        # Extracted information
+        with st.container(border=True):
+
+            st.markdown("### 📑 Extracted Information")
+
+            st.json(
+                st.session_state.entities
             )
 
-        # EXTRACTED INFORMATION
-        st.markdown(
-            '<div class="card">',
-            unsafe_allow_html=True
-        )
+            with st.expander("View Complete OCR Text"):
 
-        st.markdown(
-            '<div class="section-title">'
-            '📑 Extracted Information'
-            '</div>',
-            unsafe_allow_html=True
-        )
-
-        st.json(
-            st.session_state.entities
-        )
-
-        with st.expander("View Complete OCR Text"):
-
-            st.text(
-                st.session_state.raw_text
-            )
-
-        st.markdown(
-            '</div>',
-            unsafe_allow_html=True
-        )
+                st.text(
+                    st.session_state.raw_text
+                )
 
     else:
 
-        st.info("Processing certificate...")
+        st.info("Preparing your certificate...")
 
 
 # ============================================================
-# MODULE 12: FOOTER
+# MODULE 14: FOOTER
 # ============================================================
 
-st.markdown("---")
+st.divider()
 
 st.caption(
     "Intelligent Document Verification System | "
