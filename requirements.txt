@@ -6,5 +6,4 @@ torchvision
 opencv-python-headless
 numpy
 Pillow
-spacy
 rapidfuzz
