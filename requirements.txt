@@ -1,10 +1,10 @@
+
 streamlit
 easyocr
+torch
+torchvision
 opencv-python-headless
-numpy==1.26.4
-scikit-image==0.24.0
-pyarrow==19.0.1
-pandas
+numpy
 Pillow
+spacy
 rapidfuzz
-spacy==3.8.7
